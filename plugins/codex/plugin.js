@@ -5,6 +5,7 @@
   const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
   const REFRESH_URL = "https://auth.openai.com/oauth/token"
   const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+  const RESET_CREDITS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
   const CREDIT_USD_RATE = 0.04
   const REFRESH_AGE_MS = 8 * 24 * 60 * 60 * 1000
   const ACCESS_TOKEN_REFRESH_WINDOW_MS = 5 * 60 * 1000
@@ -827,16 +828,63 @@
         }
       }
 
-      const resetCredits =
-        data.rate_limit_reset_credits &&
-        typeof data.rate_limit_reset_credits === "object" &&
-        data.rate_limit_reset_credits.available_count != null
-          ? readNumber(data.rate_limit_reset_credits.available_count)
+      let resetCreditsData = null
+      try {
+        const rcHeaders = {
+          Authorization: "Bearer " + accessToken,
+          Accept: "application/json",
+          "User-Agent": "OpenUsage",
+          "OpenAI-Beta": "codex-1",
+          "originator": "Codex Desktop",
+        }
+        if (accountId) {
+          rcHeaders["ChatGPT-Account-Id"] = accountId
+        }
+
+        const rcResp = ctx.util.request({
+          method: "GET",
+          url: RESET_CREDITS_URL,
+          headers: rcHeaders,
+          timeoutMs: 5000,
+        })
+        if (rcResp.status === 200) {
+          resetCreditsData = ctx.util.tryParseJson(rcResp.bodyText)
+        }
+      } catch (e) {
+        ctx.host.log.warn("reset credits fetch failed: " + String(e))
+      }
+
+      const resetCreditsSource = resetCreditsData || data.rate_limit_reset_credits
+      const resetCreditsCount =
+        resetCreditsSource && typeof resetCreditsSource === "object" && resetCreditsSource.available_count != null
+          ? readNumber(resetCreditsSource.available_count)
           : null
-      if (resetCredits !== null && resetCredits >= 0) {
+          
+      if (resetCreditsCount !== null && resetCreditsCount >= 0) {
+        let subtitle
+        if (resetCreditsSource.credits && Array.isArray(resetCreditsSource.credits)) {
+          let earliestExpiry = null
+          for (let i = 0; i < resetCreditsSource.credits.length; i++) {
+            const credit = resetCreditsSource.credits[i]
+            if (credit.status === "available" && credit.expires_at) {
+               const expiresAt = ctx.util.parseDateMs(credit.expires_at)
+               if (expiresAt !== null) {
+                 if (earliestExpiry === null || expiresAt < earliestExpiry) {
+                   earliestExpiry = expiresAt
+                 }
+               }
+            }
+          }
+          if (earliestExpiry !== null) {
+            const diffSeconds = Math.max(0, Math.floor((earliestExpiry - Date.now()) / 1000))
+            subtitle = "Next expires in " + ctx.fmt.resetIn(diffSeconds)
+          }
+        }
+        
         lines.push(ctx.line.text({
-          label: "Rate Limit Resets",
-          value: Math.floor(resetCredits) + " available",
+          label: "Limit Reset Credits",
+          value: Math.floor(resetCreditsCount) + " available",
+          subtitle: subtitle
         }))
       }
 
